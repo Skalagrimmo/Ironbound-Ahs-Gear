@@ -52,14 +52,8 @@ class IronboundLittleKtScene(
     private var fpsFrames = 0
     private var currentFps = 60
     private var hudSyncTimer = 0f
-
-    // Orthonormal basis matching SvdagGlRenderer.SVDAG_FRAGMENT_SHADER
-    private val rx = 0.70710677f
-    private val rz = -0.70710677f
-    private val ux = -0.4682929f
-    private val uy = 0.7492686f
-    private val uz = -0.4682929f
-    private val zoom = 11.5f
+    private var lastReportedW = 0
+    private var lastReportedH = 0
 
     override suspend fun Context.start() {
         com.example.viewmodel.LoadedGameAssetsHolder.scene = this@IronboundLittleKtScene
@@ -70,12 +64,17 @@ class IronboundLittleKtScene(
         }
 
         onResize { w, h ->
-            val cam = camera ?: OrthographicCamera(w.toFloat().coerceAtLeast(1f), h.toFloat().coerceAtLeast(1f)).also {
+            val safeW = w.coerceAtLeast(1)
+            val safeH = h.coerceAtLeast(1)
+            val cam = camera ?: OrthographicCamera(safeW.toFloat(), safeH.toFloat()).also {
                 camera = it
             }
-            cam.ortho(w.toFloat().coerceAtLeast(1f), h.toFloat().coerceAtLeast(1f))
-            cam.position.set(w * 0.5f, h * 0.5f, 0f)
+            cam.ortho(safeW.toFloat(), safeH.toFloat())
+            cam.position.set(safeW * 0.5f, safeH * 0.5f, 0f)
             cam.update()
+            lastReportedW = safeW
+            lastReportedH = safeH
+            viewModel.updateGlRenderViewport(safeW, safeH)
         }
 
         // REPAIR_HOOK: Головний цикл LittleKt onRender (рендер SVDAG фону + SpriteBatch спрайтів і VFX)
@@ -123,6 +122,11 @@ class IronboundLittleKtScene(
 
             val w = graphics.width.coerceAtLeast(1)
             val h = graphics.height.coerceAtLeast(1)
+            if (w != lastReportedW || h != lastReportedH) {
+                lastReportedW = w
+                lastReportedH = h
+                viewModel.updateGlRenderViewport(w, h)
+            }
 
             // Pass 1: Exynos 7870 / Mali-T830 FBO-scaled SVDAG isometric raymarched world
             svdagRenderer.renderBackdrop(
@@ -139,23 +143,17 @@ class IronboundLittleKtScene(
             activeCam.update()
             activeBatch.begin(activeCam.viewProjection)
 
-            val scalePx = (h * 0.5f) / zoom
+            val viewW = w.toFloat()
+            val viewH = h.toFloat()
+            val scalePx = IsometricProjection.scalePx(viewH)
             val camX = sim.heroX
-            val camY = sim.heroY
+            val camZ = sim.heroY
 
-            fun worldToScreenX(wx: Float, wy: Float, wz: Float): Float {
-                val dx = wx - camX
-                val dy = wy - 1.8f
-                val dz = wz - camY
-                return w * 0.5f + (dx * rx + dz * rz) * scalePx
-            }
+            fun worldToScreenX(wx: Float, wy: Float, wz: Float): Float =
+                IsometricProjection.worldToGlScreen(wx, wy, wz, camX, camZ, viewW, viewH).first
 
-            fun worldToScreenY(wx: Float, wy: Float, wz: Float): Float {
-                val dx = wx - camX
-                val dy = wy - 1.8f
-                val dz = wz - camY
-                return h * 0.5f + (dx * ux + dy * uy + dz * uz) * scalePx
-            }
+            fun worldToScreenY(wx: Float, wy: Float, wz: Float): Float =
+                IsometricProjection.worldToGlScreen(wx, wy, wz, camX, camZ, viewW, viewH).second
 
             sim.moveTargetX?.let { mtx ->
                 sim.moveTargetY?.let { mty ->
@@ -339,30 +337,30 @@ class IronboundLittleKtScene(
         }
     }
 
-    // REPAIR_HOOK: Ізометричні перетворення екран <-> світ (синхронізовано з базисом у SvdagGlRenderer)
+    // REPAIR_HOOK: Ізометричні перетворення екран <-> світ делегуються єдиному IsometricProjection
     fun screenToWorld(screenX: Float, screenY: Float, viewW: Float, viewH: Float): Pair<Float, Float> {
         val sim = viewModel.simulation
-        val scalePx = (viewH * 0.5f) / zoom
-        val px = (screenX - viewW * 0.5f) / scalePx
-        val glY = viewH - screenY
-        val py = (glY - viewH * 0.5f) / scalePx
-        val pyGround = py - 0.2f * uy
-        val dxMinusDz = px / rx
-        val dxPlusDz = pyGround / ux
-        val dx = (dxPlusDz + dxMinusDz) * 0.5f
-        val dz = (dxPlusDz - dxMinusDz) * 0.5f
-        return (sim.heroX + dx) to (sim.heroY + dz)
+        return IsometricProjection.composeScreenToWorld(
+            screenX = screenX,
+            screenY = screenY,
+            camX = sim.heroX,
+            camZ = sim.heroY,
+            viewportW = viewW,
+            viewportH = viewH
+        )
     }
 
     fun worldToComposeScreen(wx: Float, wy: Float, wz: Float, viewW: Float, viewH: Float): Pair<Float, Float> {
         val sim = viewModel.simulation
-        val scalePx = (viewH * 0.5f) / zoom
-        val dx = wx - sim.heroX
-        val dy = wy - 1.8f
-        val dz = wz - sim.heroY
-        val sx = viewW * 0.5f + (dx * rx + dz * rz) * scalePx
-        val glY = viewH * 0.5f + (dx * ux + dy * uy + dz * uz) * scalePx
-        return sx to (viewH - glY)
+        return IsometricProjection.worldToComposeScreen(
+            worldX = wx,
+            worldY = wy,
+            worldZ = wz,
+            camX = sim.heroX,
+            camZ = sim.heroY,
+            viewportW = viewW,
+            viewportH = viewH
+        )
     }
 
     private fun drawAtlasRegion(

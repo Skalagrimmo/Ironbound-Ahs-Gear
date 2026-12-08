@@ -250,6 +250,11 @@ object GameStrings {
         "unlock_req" -> if (lang == GameLanguage.UA) "Пройдіть попередню зону" else "Clear previous zone"
         "rec_lvl" -> if (lang == GameLanguage.UA) "Рек. рів." else "Rec. Lv."
         "clears" -> if (lang == GameLanguage.UA) "Зачисток" else "Clears"
+        "projection_debug" -> if (lang == GameLanguage.UA) "Візуалізація ізометричної проєкції" else "Isometric Projection Debug"
+        "debug_cam_center" -> if (lang == GameLanguage.UA) "Камера" else "Camera"
+        "debug_hero_ground" -> if (lang == GameLanguage.UA) "Герой y=2.0" else "Hero y=2.0"
+        "debug_screen_center" -> if (lang == GameLanguage.UA) "Центр" else "Center"
+        "debug_last_tap" -> if (lang == GameLanguage.UA) "Тап" else "Tap"
         else -> key
     }
 }

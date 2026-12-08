@@ -15,9 +15,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.testTag
@@ -25,13 +28,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.example.engine.render.IsometricProjection
+import com.example.engine.render.ViewportRect
 import com.example.localization.GameStrings
 import com.example.model.PressenType
 import com.example.ui.theme.*
 import com.example.viewmodel.ArenaModal
 import com.example.viewmodel.GameUiState
 import com.example.viewmodel.GameViewModel
-import com.example.viewmodel.LoadedGameAssetsHolder
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -48,26 +52,56 @@ fun ArenaHudOverlay(
     val sim = viewModel.simulation
     val haptics = LocalHapticFeedback.current
     var viewportSize by remember { mutableStateOf(IntSize(1280, 720)) }
+    var hudWindowOrigin by remember { mutableStateOf(IntOffset.Zero) }
+    val glSurfaceBounds by viewModel.glSurfaceBounds.collectAsState()
+    val glRenderSize by viewModel.glRenderSize.collectAsState()
+    val lastTapDebug by viewModel.lastTapDebug.collectAsState()
+
+    val hudViewport = remember(viewportSize, hudWindowOrigin) {
+        ViewportRect(viewportSize.width, viewportSize.height, hudWindowOrigin.x, hudWindowOrigin.y)
+    }
+    val effectiveGlViewport = remember(glSurfaceBounds, hudViewport) {
+        if (glSurfaceBounds.isValid) glSurfaceBounds else hudViewport
+    }
+    val effectiveRenderW = if (glRenderSize.first > 0) glRenderSize.first else effectiveGlViewport.width
+    val effectiveRenderH = if (glRenderSize.second > 0) glRenderSize.second else effectiveGlViewport.height
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { viewportSize = it }
+            .onGloballyPositioned { coords ->
+                val p = coords.positionInWindow()
+                val next = IntOffset(p.x.roundToInt(), p.y.roundToInt())
+                if (next != hudWindowOrigin) hudWindowOrigin = next
+            }
     ) {
-        // REPAIR_HOOK: Перетворення дотиків та віртуального джойстика Compose HUD у команди CombatSimulation
+        // REPAIR_HOOK: Перетворення дотиків та віртуального джойстика Compose HUD у команди CombatSimulation через IsometricProjection
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(viewportSize) {
+                .pointerInput(hudViewport, effectiveGlViewport, effectiveRenderW, effectiveRenderH, state.showProjectionDebug) {
                     detectTapGestures { offset ->
-                        val scene = LoadedGameAssetsHolder.scene
-                        if (scene != null && viewportSize.width > 0 && viewportSize.height > 0) {
-                            val (wx, wy) = scene.screenToWorld(
-                                offset.x,
-                                offset.y,
-                                viewportSize.width.toFloat(),
-                                viewportSize.height.toFloat()
+                        if (effectiveRenderW > 0 && effectiveRenderH > 0) {
+                            val (glViewX, glViewY) = IsometricProjection.mapPointBetweenViewports(
+                                offset.x, offset.y, hudViewport, effectiveGlViewport
                             )
+                            val (glRenderX, glRenderY) = IsometricProjection.scalePointToSize(
+                                glViewX, glViewY,
+                                effectiveGlViewport.width, effectiveGlViewport.height,
+                                effectiveRenderW, effectiveRenderH
+                            )
+                            val (wx, wy) = IsometricProjection.composeScreenToWorld(
+                                screenX = glRenderX,
+                                screenY = glRenderY,
+                                camX = sim.heroX,
+                                camZ = sim.heroY,
+                                viewportW = effectiveRenderW.toFloat(),
+                                viewportH = effectiveRenderH.toFloat()
+                            )
+                            if (state.showProjectionDebug) {
+                                viewModel.recordDebugTap(offset.x, offset.y, glRenderX, glRenderY, wx, wy)
+                            }
                             sim.handleWorldTap(wx, wy)
                         }
                     }
@@ -75,16 +109,24 @@ fun ArenaHudOverlay(
         )
 
         // Floating Combat Text (Damage, Crits, Pressen Heals)
-        val sceneRef = LoadedGameAssetsHolder.scene
-        if (sceneRef != null && viewportSize.width > 0 && viewportSize.height > 0) {
+        if (effectiveRenderW > 0 && effectiveRenderH > 0) {
             hud.floatingTexts.forEach { ft ->
                 val t = (ft.age / ft.duration).coerceIn(0f, 1f)
-                val (sx, sy) = sceneRef.worldToComposeScreen(
-                    ft.worldX,
-                    3.2f + t * 1.1f,
-                    ft.worldY,
-                    viewportSize.width.toFloat(),
-                    viewportSize.height.toFloat()
+                val (rx, ry) = IsometricProjection.worldToComposeScreen(
+                    worldX = ft.worldX,
+                    worldY = 3.2f + t * 1.1f,
+                    worldZ = ft.worldY,
+                    camX = sim.heroX,
+                    camZ = sim.heroY,
+                    viewportW = effectiveRenderW.toFloat(),
+                    viewportH = effectiveRenderH.toFloat()
+                )
+                val (glViewX, glViewY) = IsometricProjection.scalePointToSize(
+                    rx, ry, effectiveRenderW, effectiveRenderH,
+                    effectiveGlViewport.width, effectiveGlViewport.height
+                )
+                val (sx, sy) = IsometricProjection.mapPointBetweenViewports(
+                    glViewX, glViewY, effectiveGlViewport, hudViewport
                 )
                 Text(
                     text = ft.text,
@@ -96,6 +138,103 @@ fun ArenaHudOverlay(
                     }
                 )
             }
+        }
+
+        // Optional Settings-toggled Isometric Projection Debug Overlay (disabled by default)
+        if (state.showProjectionDebug && effectiveRenderW > 0 && effectiveRenderH > 0) {
+            val camX = sim.heroX
+            val camZ = sim.heroY
+            fun worldToHudOffset(wx: Float, wy: Float, wz: Float): Offset {
+                val (rx, ry) = IsometricProjection.worldToComposeScreen(
+                    worldX = wx,
+                    worldY = wy,
+                    worldZ = wz,
+                    camX = camX,
+                    camZ = camZ,
+                    viewportW = effectiveRenderW.toFloat(),
+                    viewportH = effectiveRenderH.toFloat()
+                )
+                val (vx, vy) = IsometricProjection.scalePointToSize(
+                    rx, ry, effectiveRenderW, effectiveRenderH,
+                    effectiveGlViewport.width, effectiveGlViewport.height
+                )
+                val (hx, hy) = IsometricProjection.mapPointBetweenViewports(
+                    vx, vy, effectiveGlViewport, hudViewport
+                )
+                return Offset(hx, hy)
+            }
+
+            val screenCenterOffset = run {
+                val (vx, vy) = IsometricProjection.scalePointToSize(
+                    effectiveRenderW * 0.5f, effectiveRenderH * 0.5f,
+                    effectiveRenderW, effectiveRenderH,
+                    effectiveGlViewport.width, effectiveGlViewport.height
+                )
+                val (hx, hy) = IsometricProjection.mapPointBetweenViewports(
+                    vx, vy, effectiveGlViewport, hudViewport
+                )
+                Offset(hx, hy)
+            }
+            val camTargetOffset = worldToHudOffset(camX, IsometricProjection.CAMERA_REF_HEIGHT, camZ)
+            val heroGroundOffset = worldToHudOffset(camX, IsometricProjection.GROUND_PLANE_Y, camZ)
+            val axisPosX = worldToHudOffset(camX + 2f, IsometricProjection.GROUND_PLANE_Y, camZ)
+            val axisNegX = worldToHudOffset(camX - 2f, IsometricProjection.GROUND_PLANE_Y, camZ)
+            val axisPosZ = worldToHudOffset(camX, IsometricProjection.GROUND_PLANE_Y, camZ + 2f)
+            val axisNegZ = worldToHudOffset(camX, IsometricProjection.GROUND_PLANE_Y, camZ - 2f)
+            val tapRoundTripOffset = lastTapDebug?.let {
+                worldToHudOffset(it.worldX, IsometricProjection.GROUND_PLANE_Y, it.worldZ)
+            }
+
+            Canvas(modifier = Modifier.fillMaxSize().testTag("projection_debug_canvas")) {
+                // Screen center crosshair (white)
+                drawLine(Color.White.copy(alpha = 0.65f), Offset(screenCenterOffset.x - 16f, screenCenterOffset.y), Offset(screenCenterOffset.x + 16f, screenCenterOffset.y), 2f)
+                drawLine(Color.White.copy(alpha = 0.65f), Offset(screenCenterOffset.x, screenCenterOffset.y - 16f), Offset(screenCenterOffset.x, screenCenterOffset.y + 16f), 2f)
+
+                // World X / Z axes at hero ground plane (y = 2.0)
+                drawLine(CrimsonStrike, axisNegX, axisPosX, 2.5f)
+                drawLine(AetherCyan, axisNegZ, axisPosZ, 2.5f)
+                drawCircle(CrimsonStrike, 6f, axisPosX)
+                drawCircle(AetherCyan, 6f, axisPosZ)
+
+                // Camera center y = 1.8 (blue-cyan) and hero ground y = 2.0 (gold)
+                drawCircle(AetherGlow, 10f, camTargetOffset, style = Stroke(width = 2.5f))
+                drawCircle(BurnishedGold, 14f, heroGroundOffset, style = Stroke(width = 3f))
+
+                // Last tap raw vs round-tripped world position (green)
+                lastTapDebug?.let { tap ->
+                    val raw = Offset(tap.hudTapX, tap.hudTapY)
+                    drawCircle(PressenRegenColor, 8f, raw)
+                    tapRoundTripOffset?.let { rt ->
+                        drawCircle(BurnishedGold, 12f, rt, style = Stroke(width = 2f))
+                        drawLine(PressenRegenColor, raw, rt, 2f)
+                    }
+                }
+            }
+
+            val debugSummary = buildString {
+                append("${GameStrings.label("debug_screen_center", lang)}:(${effectiveRenderW}x${effectiveRenderH})")
+                append(" HUD:(${hudViewport.width}x${hudViewport.height}@${hudViewport.windowX},${hudViewport.windowY})")
+                append(" GL:(${effectiveGlViewport.width}x${effectiveGlViewport.height}@${effectiveGlViewport.windowX},${effectiveGlViewport.windowY})")
+                append(" | ${GameStrings.label("debug_cam_center", lang)}:(${String.format("%.1f", camX)},1.8,${String.format("%.1f", camZ)})")
+                append(" | ${GameStrings.label("debug_hero_ground", lang)}:(${String.format("%.1f", camX)},2.0,${String.format("%.1f", camZ)})")
+                lastTapDebug?.let { tap ->
+                    append(" | ${GameStrings.label("debug_last_tap", lang)}:(${String.format("%.2f", tap.worldX)},${String.format("%.2f", tap.worldZ)})")
+                }
+            }
+            Text(
+                text = debugSummary,
+                style = MaterialTheme.typography.labelSmall,
+                color = AetherGlow,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(bottom = 8.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(SootCharcoal.copy(alpha = 0.85f))
+                    .border(1.dp, AetherCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("projection_debug_telemetry")
+            )
         }
 
         // Tactical Pause cyan border frame
@@ -131,7 +270,7 @@ fun ArenaHudOverlay(
                         .padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val portrait = LoadedGameAssetsHolder.previews?.heroPortraits?.get(state.selectedHeroClass)
+                    val portrait = com.example.viewmodel.LoadedGameAssetsHolder.previews?.heroPortraits?.get(state.selectedHeroClass)
                     Box(
                         modifier = Modifier
                             .size(46.dp)

@@ -38,7 +38,8 @@ fun RpgModalHost(
     onSetLanguage: (GameLanguage) -> Unit,
     onSetSvdagPreset: (SvdagQualityPreset) -> Unit,
     onToggleTelemetry: (Boolean) -> Unit,
-    onToggleHaptics: (Boolean) -> Unit
+    onToggleHaptics: (Boolean) -> Unit,
+    onToggleProjectionDebug: (Boolean) -> Unit = {}
 ) {
     if (state.activeModal == ArenaModal.NONE) return
     val lang = state.language
@@ -93,7 +94,14 @@ fun RpgModalHost(
                         ArenaModal.COMBO_LAB -> ComboLabContent(state, onAssignCombo)
                         ArenaModal.INVENTORY -> InventoryContent(state, onEquipItem, onSalvageItem, onForgeGear)
                         ArenaModal.TALENTS -> TalentTreeContent(state, onUpgradeTalent, onRespecTalents)
-                        ArenaModal.SETTINGS -> SettingsContent(state, onSetLanguage, onSetSvdagPreset, onToggleTelemetry, onToggleHaptics)
+                        ArenaModal.SETTINGS -> SettingsContent(
+                            state,
+                            onSetLanguage,
+                            onSetSvdagPreset,
+                            onToggleTelemetry,
+                            onToggleHaptics,
+                            onToggleProjectionDebug
+                        )
                         ArenaModal.NONE -> Unit
                     }
                 }
@@ -530,7 +538,8 @@ private fun SettingsContent(
     onSetLanguage: (GameLanguage) -> Unit,
     onSetSvdagPreset: (SvdagQualityPreset) -> Unit,
     onToggleTelemetry: (Boolean) -> Unit,
-    onToggleHaptics: (Boolean) -> Unit
+    onToggleHaptics: (Boolean) -> Unit,
+    onToggleProjectionDebug: (Boolean) -> Unit
 ) {
     val lang = state.language
 
@@ -600,6 +609,19 @@ private fun SettingsContent(
                 checked = state.hapticsEnabled,
                 onCheckedChange = onToggleHaptics,
                 modifier = Modifier.testTag("settings_haptics_switch")
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(GameStrings.label("projection_debug", lang), style = MaterialTheme.typography.bodyMedium, color = ParchmentText)
+            Switch(
+                checked = state.showProjectionDebug,
+                onCheckedChange = onToggleProjectionDebug,
+                modifier = Modifier.testTag("settings_projection_debug_switch")
             )
         }
     }

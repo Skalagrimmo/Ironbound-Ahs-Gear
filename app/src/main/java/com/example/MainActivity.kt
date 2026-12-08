@@ -78,11 +78,17 @@ class MainActivity : ComponentActivity() {
             IronboundLittleKtScene(ctx, viewModel)
         }
 
-        // Locate LittleKt's GLSurfaceView so we can throttle renderMode off-arena
-        // and keep menu screens free of continuous SurfaceView buffer churn
-        glSurfaceView = findGlSurfaceView(window.decorView)
-        glSurfaceView?.setPreserveEGLContextOnPause(true)
-        glSurfaceView?.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+        // Locate LittleKt's GLSurfaceView so we can throttle renderMode off-arena,
+        // keep menu screens free of continuous SurfaceView buffer churn,
+        // and publish exact GL viewport window bounds for touch/overlay alignment.
+        glSurfaceView = findGlSurfaceView(window.decorView)?.apply {
+            setPreserveEGLContextOnPause(true)
+            renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                publishGlBounds(v)
+            }
+            post { publishGlBounds(this) }
+        }
 
         val composeOverlay = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -124,11 +130,18 @@ class MainActivity : ComponentActivity() {
         return null
     }
 
+    private fun publishGlBounds(glv: View) {
+        val loc = IntArray(2)
+        glv.getLocationInWindow(loc)
+        viewModel.updateGlSurfaceViewport(glv.width, glv.height, loc[0], loc[1])
+    }
+
     // REPAIR_HOOK: Життєвий цикл Android -> синхронізація pause/resume/destroy контексту LittleKt
     override fun onResume() {
         super.onResume()
         (littleKtApp?.context as? AndroidContext)?.resume()
         glSurfaceView?.let { glv ->
+            glv.post { publishGlBounds(glv) }
             if (viewModel.uiState.value.screen == AppScreen.ARENA) {
                 glv.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
             } else {
@@ -286,7 +299,8 @@ private fun IronboundRootContent(
             onSetLanguage = { viewModel.setLanguage(it) },
             onSetSvdagPreset = { viewModel.setSvdagPreset(it) },
             onToggleTelemetry = { viewModel.toggleTelemetry(it) },
-            onToggleHaptics = { viewModel.toggleHaptics(it) }
+            onToggleHaptics = { viewModel.toggleHaptics(it) },
+            onToggleProjectionDebug = { viewModel.toggleProjectionDebug(it) }
         )
     }
 }

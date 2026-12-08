@@ -2,6 +2,8 @@ package com.example.engine.svdag
 
 import android.opengl.GLES20
 import android.util.Log
+import com.example.engine.render.IsoVec3
+import com.example.engine.render.IsometricProjection
 import com.example.model.SvdagQualityPreset
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -20,6 +22,8 @@ class SvdagGlRenderer {
 
     private var svdagProgram = 0
     private var blitProgram = 0
+    private var svdagUniforms: SvdagUniformLocations? = null
+    private var blitUniforms: BlitUniformLocations? = null
     private var quadVbo = 0
     private var svdagTexId = 0
     private var fboId = 0
@@ -30,6 +34,34 @@ class SvdagGlRenderer {
     private var currentChunk: SvdagCompiledChunk? = null
     private var currentPreset = SvdagQualityPreset.BALANCED
     private var initialized = false
+
+    private data class SvdagUniformLocations(
+        val uSvdagTex: Int,
+        val uSvdagTexSize: Int,
+        val uRootNode: Int,
+        val uResolution: Int,
+        val uViewportAspect: Int,
+        val uCamRight: Int,
+        val uCamUp: Int,
+        val uRayDir: Int,
+        val uCamRefY: Int,
+        val uZoom: Int,
+        val uRayDistance: Int,
+        val uCamCenter: Int,
+        val uTime: Int,
+        val uZoneIndex: Int,
+        val uPaused: Int,
+        val uMaxSteps: Int,
+        val aPos: Int,
+        val aUv: Int
+    )
+
+    private data class BlitUniformLocations(
+        val uColorTex: Int,
+        val uPaused: Int,
+        val aPos: Int,
+        val aUv: Int
+    )
 
     private val quadVertices: FloatBuffer = ByteBuffer
         .allocateDirect(4 * 4 * 4)
@@ -50,6 +82,8 @@ class SvdagGlRenderer {
         if (initialized) return
         svdagProgram = createProgram(VERTEX_SHADER, SVDAG_FRAGMENT_SHADER)
         blitProgram = createProgram(VERTEX_SHADER, BLIT_FRAGMENT_SHADER)
+        svdagUniforms = if (svdagProgram != 0) resolveSvdagLocations(svdagProgram) else null
+        blitUniforms = if (blitProgram != 0) resolveBlitLocations(blitProgram) else null
 
         val bufs = IntArray(1)
         GLES20.glGenBuffers(1, bufs, 0)
@@ -127,26 +161,39 @@ class SvdagGlRenderer {
             return
         }
 
+        val viewportAspect = viewportW.toFloat() / viewportH.coerceAtLeast(1).toFloat()
+
         // Pass 1: Render SVDAG voxel environment into Mali-T830 scaled FBO
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
         GLES20.glViewport(0, 0, targetW, targetH)
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
         GLES20.glDisable(GLES20.GL_BLEND)
 
+        val svdagLocs = svdagUniforms ?: return
+        val blitLocs = blitUniforms ?: return
+
         GLES20.glUseProgram(svdagProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, svdagTexId)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(svdagProgram, "uSvdagTex"), 0)
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(svdagProgram, "uSvdagTexSize"), chunk.texWidth.toFloat(), chunk.texHeight.toFloat())
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(svdagProgram, "uRootNode"), chunk.rootNodeIndex.toFloat())
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(svdagProgram, "uResolution"), targetW.toFloat(), targetH.toFloat())
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(svdagProgram, "uCamCenter"), camX, camY)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(svdagProgram, "uTime"), timeSec)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(svdagProgram, "uZoneIndex"), chunk.zoneId.index.toFloat())
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(svdagProgram, "uPaused"), if (isPaused) 1f else 0f)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(svdagProgram, "uMaxSteps"), preset.maxSteps)
+        setUniform1i(svdagLocs.uSvdagTex, 0)
+        setUniform2f(svdagLocs.uSvdagTexSize, chunk.texWidth.toFloat(), chunk.texHeight.toFloat())
+        setUniform1f(svdagLocs.uRootNode, chunk.rootNodeIndex.toFloat())
+        setUniform2f(svdagLocs.uResolution, targetW.toFloat(), targetH.toFloat())
+        setUniform1f(svdagLocs.uViewportAspect, viewportAspect)
+        val camUniforms = cameraUniforms()
+        setUniform3f(svdagLocs.uCamRight, camUniforms.right.x, camUniforms.right.y, camUniforms.right.z)
+        setUniform3f(svdagLocs.uCamUp, camUniforms.up.x, camUniforms.up.y, camUniforms.up.z)
+        setUniform3f(svdagLocs.uRayDir, camUniforms.rayDir.x, camUniforms.rayDir.y, camUniforms.rayDir.z)
+        setUniform1f(svdagLocs.uCamRefY, camUniforms.camRefY)
+        setUniform1f(svdagLocs.uZoom, camUniforms.zoom)
+        setUniform1f(svdagLocs.uRayDistance, camUniforms.rayDistance)
+        setUniform2f(svdagLocs.uCamCenter, camX, camY)
+        setUniform1f(svdagLocs.uTime, timeSec)
+        setUniform1f(svdagLocs.uZoneIndex, chunk.zoneId.index.toFloat())
+        setUniform1f(svdagLocs.uPaused, if (isPaused) 1f else 0f)
+        setUniform1i(svdagLocs.uMaxSteps, preset.maxSteps)
 
-        drawQuad(svdagProgram)
+        drawQuad(svdagLocs.aPos, svdagLocs.aUv)
 
         // Pass 2: Upscale FBO cleanly to full screen framebuffer
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -154,25 +201,71 @@ class SvdagGlRenderer {
         GLES20.glUseProgram(blitProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboColorTexId)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(blitProgram, "uColorTex"), 0)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(blitProgram, "uPaused"), if (isPaused) 1f else 0f)
-        drawQuad(blitProgram)
+        setUniform1i(blitLocs.uColorTex, 0)
+        setUniform1f(blitLocs.uPaused, if (isPaused) 1f else 0f)
+        drawQuad(blitLocs.aPos, blitLocs.aUv)
 
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
         GLES20.glUseProgram(0)
     }
 
-    private fun drawQuad(program: Int) {
+    private fun resolveSvdagLocations(program: Int) = SvdagUniformLocations(
+        uSvdagTex = GLES20.glGetUniformLocation(program, "uSvdagTex"),
+        uSvdagTexSize = GLES20.glGetUniformLocation(program, "uSvdagTexSize"),
+        uRootNode = GLES20.glGetUniformLocation(program, "uRootNode"),
+        uResolution = GLES20.glGetUniformLocation(program, "uResolution"),
+        uViewportAspect = GLES20.glGetUniformLocation(program, "uViewportAspect"),
+        uCamRight = GLES20.glGetUniformLocation(program, "uCamRight"),
+        uCamUp = GLES20.glGetUniformLocation(program, "uCamUp"),
+        uRayDir = GLES20.glGetUniformLocation(program, "uRayDir"),
+        uCamRefY = GLES20.glGetUniformLocation(program, "uCamRefY"),
+        uZoom = GLES20.glGetUniformLocation(program, "uZoom"),
+        uRayDistance = GLES20.glGetUniformLocation(program, "uRayDistance"),
+        uCamCenter = GLES20.glGetUniformLocation(program, "uCamCenter"),
+        uTime = GLES20.glGetUniformLocation(program, "uTime"),
+        uZoneIndex = GLES20.glGetUniformLocation(program, "uZoneIndex"),
+        uPaused = GLES20.glGetUniformLocation(program, "uPaused"),
+        uMaxSteps = GLES20.glGetUniformLocation(program, "uMaxSteps"),
+        aPos = GLES20.glGetAttribLocation(program, "aPos"),
+        aUv = GLES20.glGetAttribLocation(program, "aUv")
+    )
+
+    private fun resolveBlitLocations(program: Int) = BlitUniformLocations(
+        uColorTex = GLES20.glGetUniformLocation(program, "uColorTex"),
+        uPaused = GLES20.glGetUniformLocation(program, "uPaused"),
+        aPos = GLES20.glGetAttribLocation(program, "aPos"),
+        aUv = GLES20.glGetAttribLocation(program, "aUv")
+    )
+
+    private fun setUniform1i(loc: Int, v: Int) {
+        if (loc >= 0) GLES20.glUniform1i(loc, v)
+    }
+
+    private fun setUniform1f(loc: Int, v: Float) {
+        if (loc >= 0) GLES20.glUniform1f(loc, v)
+    }
+
+    private fun setUniform2f(loc: Int, x: Float, y: Float) {
+        if (loc >= 0) GLES20.glUniform2f(loc, x, y)
+    }
+
+    private fun setUniform3f(loc: Int, x: Float, y: Float, z: Float) {
+        if (loc >= 0) GLES20.glUniform3f(loc, x, y, z)
+    }
+
+    private fun drawQuad(posLoc: Int, uvLoc: Int) {
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, quadVbo)
-        val posLoc = GLES20.glGetAttribLocation(program, "aPos")
-        val uvLoc = GLES20.glGetAttribLocation(program, "aUv")
-        GLES20.glEnableVertexAttribArray(posLoc)
-        GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 16, 0)
-        GLES20.glEnableVertexAttribArray(uvLoc)
-        GLES20.glVertexAttribPointer(uvLoc, 2, GLES20.GL_FLOAT, false, 16, 8)
+        if (posLoc >= 0) {
+            GLES20.glEnableVertexAttribArray(posLoc)
+            GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 16, 0)
+        }
+        if (uvLoc >= 0) {
+            GLES20.glEnableVertexAttribArray(uvLoc)
+            GLES20.glVertexAttribPointer(uvLoc, 2, GLES20.GL_FLOAT, false, 16, 8)
+        }
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-        GLES20.glDisableVertexAttribArray(posLoc)
-        GLES20.glDisableVertexAttribArray(uvLoc)
+        if (posLoc >= 0) GLES20.glDisableVertexAttribArray(posLoc)
+        if (uvLoc >= 0) GLES20.glDisableVertexAttribArray(uvLoc)
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
     }
 
@@ -233,6 +326,8 @@ class SvdagGlRenderer {
         quadVbo = 0
         svdagProgram = 0
         blitProgram = 0
+        svdagUniforms = null
+        blitUniforms = null
         fboWidth = 0
         fboHeight = 0
         currentChunk = null
@@ -285,8 +380,26 @@ class SvdagGlRenderer {
         return s
     }
 
+    data class SvdagCameraUniforms(
+        val right: IsoVec3,
+        val up: IsoVec3,
+        val rayDir: IsoVec3,
+        val camRefY: Float,
+        val zoom: Float,
+        val rayDistance: Float
+    )
+
     companion object {
         private const val TAG = "SvdagGlRenderer"
+
+        fun cameraUniforms(): SvdagCameraUniforms = SvdagCameraUniforms(
+            right = IsometricProjection.right,
+            up = IsometricProjection.up,
+            rayDir = IsometricProjection.rayDir,
+            camRefY = IsometricProjection.CAMERA_REF_HEIGHT,
+            zoom = IsometricProjection.DEFAULT_ZOOM,
+            rayDistance = IsometricProjection.RAY_BACKTRACK_DISTANCE
+        )
         private const val VERTEX_SHADER = """
             attribute vec2 aPos;
             attribute vec2 aUv;
@@ -329,6 +442,13 @@ class SvdagGlRenderer {
             uniform vec2 uSvdagTexSize;
             uniform float uRootNode;
             uniform vec2 uResolution;
+            uniform float uViewportAspect;
+            uniform vec3 uCamRight;
+            uniform vec3 uCamUp;
+            uniform vec3 uRayDir;
+            uniform float uCamRefY;
+            uniform float uZoom;
+            uniform float uRayDistance;
             uniform vec2 uCamCenter;
             uniform float uTime;
             uniform float uZoneIndex;
@@ -420,18 +540,15 @@ class SvdagGlRenderer {
             }
 
             void main() {
-                float aspect = uResolution.x / max(uResolution.y, 1.0);
+                float fallbackAspect = uResolution.x / max(uResolution.y, 1.0);
+                float aspect = (uViewportAspect > 0.01) ? uViewportAspect : fallbackAspect;
                 vec2 ndc = vUv * 2.0 - 1.0;
                 ndc.x *= aspect;
 
-                // Strictly orthonormal isometric camera centered on hero
-                vec3 right = normalize(vec3(1.0, 0.0, -1.0));
-                vec3 rayDir = normalize(vec3(-1.0, -1.25, -1.0));
-                vec3 up = normalize(cross(right, -rayDir));
-
-                vec3 target = vec3(uCamCenter.x, 1.8, uCamCenter.y);
-                float zoom = 11.5;
-                vec3 rayOrigin = target + right * (ndc.x * zoom) + up * (ndc.y * zoom) - rayDir * 24.0;
+                // REPAIR_HOOK: Ортонормальний базис камери SVDAG передається через runtime-уніформи з IsometricProjection (+Y вгору: (-0.4683, +0.7493, -0.4683))
+                vec3 rayDir = uRayDir;
+                vec3 target = vec3(uCamCenter.x, uCamRefY, uCamCenter.y);
+                vec3 rayOrigin = target + uCamRight * (ndc.x * uZoom) + uCamUp * (ndc.y * uZoom) - rayDir * uRayDistance;
 
                 // Intersect arena AABB [0..32, 0..16, 0..32]
                 vec3 invD = 1.0 / rayDir;

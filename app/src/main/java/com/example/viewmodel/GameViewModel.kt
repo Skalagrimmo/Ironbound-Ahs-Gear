@@ -12,6 +12,7 @@ import com.example.data.repo.GameRepository
 import com.example.engine.assets.CombatAtlasAssets
 import com.example.engine.assets.SpriteSheetLoader
 import com.example.engine.assets.UiPreviewAssets
+import com.example.engine.render.ViewportRect
 import com.example.engine.sim.CombatHudSnapshot
 import com.example.engine.sim.CombatSimulation
 import com.example.engine.svdag.SvdagBuilder
@@ -38,6 +39,15 @@ enum class ArenaModal {
     SETTINGS
 }
 
+data class ProjectionTapDebug(
+    val hudTapX: Float,
+    val hudTapY: Float,
+    val glTapX: Float,
+    val glTapY: Float,
+    val worldX: Float,
+    val worldZ: Float
+)
+
 data class GameUiState(
     val isReady: Boolean = false,
     val initError: String? = null,
@@ -47,6 +57,7 @@ data class GameUiState(
     val svdagPreset: SvdagQualityPreset = SvdagQualityPreset.BALANCED,
     val showTelemetry: Boolean = true,
     val hapticsEnabled: Boolean = true,
+    val showProjectionDebug: Boolean = false,
     val selectedHeroClass: HeroClass = HeroClass.KNIGHT,
     val selectedZone: ZoneId = ZoneId.FACTORY_ZONE,
     val allHeroes: Map<HeroClass, HeroProfileEntity> = emptyMap(),
@@ -68,13 +79,27 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         val error: String? = null
     )
 
-    private val _screen = MutableStateFlow(AppScreen.HERO_SELECT)
-    private val _modal = MutableStateFlow(ArenaModal.NONE)
+    private data class UiChromeState(
+        val screen: AppScreen = AppScreen.HERO_SELECT,
+        val modal: ArenaModal = ArenaModal.NONE,
+        val showProjectionDebug: Boolean = false
+    )
+
+    private val _chrome = MutableStateFlow(UiChromeState())
     private val _selectedZone = MutableStateFlow(ZoneId.FACTORY_ZONE)
     private val _hud = MutableStateFlow(CombatHudSnapshot())
     private val _recentLootKey = MutableStateFlow<String?>(null)
     private val _initStatus = MutableStateFlow(InitStatus())
     private var initJob: Job? = null
+
+    private val _glSurfaceBounds = MutableStateFlow(ViewportRect())
+    val glSurfaceBounds: StateFlow<ViewportRect> = _glSurfaceBounds.asStateFlow()
+
+    private val _glRenderSize = MutableStateFlow(0 to 0)
+    val glRenderSize: StateFlow<Pair<Int, Int>> = _glRenderSize.asStateFlow()
+
+    private val _lastTapDebug = MutableStateFlow<ProjectionTapDebug?>(null)
+    val lastTapDebug: StateFlow<ProjectionTapDebug?> = _lastTapDebug.asStateFlow()
 
     @Volatile
     var uiPreviews: UiPreviewAssets? = null
@@ -128,8 +153,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     // REPAIR_HOOK: Агрегація Room Flow + стану ініціалізації та синхронізація білду в CombatSimulation
     val uiState: StateFlow<GameUiState> = combine(
         _initStatus,
-        _screen,
-        _modal,
+        _chrome,
         settingsFlow,
         repo.observeAllHeroes(),
         inventoryFlow,
@@ -140,21 +164,20 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         _hud
     ) { arr ->
         val initStatus = arr[0] as InitStatus
-        val screen = arr[1] as AppScreen
-        val modal = arr[2] as ArenaModal
-        val settings = arr[3] as AppSettingsEntity
+        val chrome = arr[1] as UiChromeState
+        val settings = arr[2] as AppSettingsEntity
         @Suppress("UNCHECKED_CAST")
-        val heroesList = arr[4] as List<HeroProfileEntity>
+        val heroesList = arr[3] as List<HeroProfileEntity>
         @Suppress("UNCHECKED_CAST")
-        val inv = arr[5] as List<LootItemModel>
+        val inv = arr[4] as List<LootItemModel>
         @Suppress("UNCHECKED_CAST")
-        val combo = arr[6] as List<ComboSlotModel>
+        val combo = arr[5] as List<ComboSlotModel>
         @Suppress("UNCHECKED_CAST")
-        val talents = arr[7] as Map<String, Int>
+        val talents = arr[6] as Map<String, Int>
         @Suppress("UNCHECKED_CAST")
-        val zones = arr[8] as List<ZoneProgressEntity>
-        val selZone = arr[9] as ZoneId
-        val hud = arr[10] as CombatHudSnapshot
+        val zones = arr[7] as List<ZoneProgressEntity>
+        val selZone = arr[8] as ZoneId
+        val hud = arr[9] as CombatHudSnapshot
 
         val hc = runCatching { HeroClass.valueOf(settings.selectedHeroClass) }.getOrDefault(HeroClass.KNIGHT)
         val heroesMap = heroesList.mapNotNull { h ->
@@ -170,12 +193,13 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         GameUiState(
             isReady = initStatus.ready,
             initError = initStatus.error,
-            screen = screen,
-            activeModal = modal,
+            screen = chrome.screen,
+            activeModal = chrome.modal,
             language = runCatching { GameLanguage.valueOf(settings.language) }.getOrDefault(GameLanguage.UA),
             svdagPreset = runCatching { SvdagQualityPreset.valueOf(settings.svdagPreset) }.getOrDefault(SvdagQualityPreset.BALANCED),
             showTelemetry = settings.showTelemetry,
             hapticsEnabled = settings.hapticsEnabled,
+            showProjectionDebug = chrome.showProjectionDebug,
             selectedHeroClass = hc,
             selectedZone = selZone,
             allHeroes = heroesMap,
@@ -265,9 +289,31 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun updateGlSurfaceViewport(width: Int, height: Int, windowX: Int, windowY: Int) {
+        val next = ViewportRect(width, height, windowX, windowY)
+        if (_glSurfaceBounds.value != next) {
+            _glSurfaceBounds.value = next
+        }
+    }
+
+    fun updateGlRenderViewport(width: Int, height: Int) {
+        val next = width to height
+        if (_glRenderSize.value != next) {
+            _glRenderSize.value = next
+        }
+    }
+
+    fun recordDebugTap(hudX: Float, hudY: Float, glX: Float, glY: Float, worldX: Float, worldZ: Float) {
+        _lastTapDebug.value = ProjectionTapDebug(hudX, hudY, glX, glY, worldX, worldZ)
+    }
+
+    fun toggleProjectionDebug(enabled: Boolean) {
+        _chrome.update { it.copy(showProjectionDebug = enabled) }
+        if (!enabled) _lastTapDebug.value = null
+    }
+
     fun navigateTo(screen: AppScreen) {
-        _modal.value = ArenaModal.NONE
-        _screen.value = screen
+        _chrome.update { it.copy(modal = ArenaModal.NONE, screen = screen) }
     }
 
     fun selectZone(zoneId: ZoneId) {
@@ -277,7 +323,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     // REPAIR_HOOK: Запуск зони, прогрів бойового атласу/SVDAG та переключення сцени
     fun deployToZone(zoneId: ZoneId) {
         _selectedZone.value = zoneId
-        _modal.value = ArenaModal.NONE
+        _chrome.update { it.copy(modal = ArenaModal.NONE, screen = AppScreen.ARENA) }
+        _lastTapDebug.value = null
         val st = uiState.value
         simulation.startZone(zoneId, st.selectedHeroClass, st.computedStats, st.comboSlots, st.activeSkills)
         viewModelScope.launch(Dispatchers.IO) {
@@ -293,18 +340,18 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
         }
-        _screen.value = AppScreen.ARENA
     }
 
     fun openModal(modal: ArenaModal) {
-        if (modal != ArenaModal.NONE && !simulation.isPaused && _screen.value == AppScreen.ARENA) {
+        val curScreen = _chrome.value.screen
+        if (modal != ArenaModal.NONE && !simulation.isPaused && curScreen == AppScreen.ARENA) {
             simulation.requestPause(true)
         }
-        _modal.value = modal
+        _chrome.update { it.copy(modal = modal) }
     }
 
     fun closeModal() {
-        _modal.value = ArenaModal.NONE
+        _chrome.update { it.copy(modal = ArenaModal.NONE) }
     }
 
     fun setLanguage(lang: GameLanguage) {

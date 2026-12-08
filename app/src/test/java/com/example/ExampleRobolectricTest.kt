@@ -13,6 +13,7 @@ import com.example.engine.assets.AnimKind
 import com.example.engine.assets.SpriteSheetLoader
 import com.example.engine.sim.CombatSimulation
 import com.example.engine.svdag.SvdagBuilder
+import com.example.engine.svdag.SvdagGlRenderer
 import com.example.model.*
 import com.example.viewmodel.GameViewModel
 import kotlinx.coroutines.delay
@@ -301,5 +302,58 @@ class ExampleRobolectricTest {
         assertNull("Не очікувалась помилка ініціалізації: ${vm.uiState.value.initError}", vm.uiState.value.initError)
         assertTrue("GameViewModel має стати ready після засівання та завантаження асетів", vm.uiState.value.isReady)
         assertNotNull(vm.uiPreviews)
+        assertFalse("Візуалізація проєкції має бути вимкнена за замовчуванням", vm.uiState.value.showProjectionDebug)
+
+        vm.toggleProjectionDebug(true)
+        ShadowLooper.idleMainLooper()
+        assertTrue(vm.uiState.value.showProjectionDebug)
+
+        vm.toggleProjectionDebug(false)
+        ShadowLooper.idleMainLooper()
+        assertFalse(vm.uiState.value.showProjectionDebug)
+    }
+
+    @Test
+    fun svdagShaderSourceUsesUnifiedIsometricProjectionUniformsAndViewportAspect() {
+        val shaderField = SvdagGlRenderer::class.java.getDeclaredField("SVDAG_FRAGMENT_SHADER").apply {
+            isAccessible = true
+        }
+        val shaderSrc = shaderField.get(null) as String
+        assertTrue("SVDAG shader must declare uCamRight uniform", shaderSrc.contains("uniform vec3 uCamRight;"))
+        assertTrue("SVDAG shader must declare uCamUp uniform", shaderSrc.contains("uniform vec3 uCamUp;"))
+        assertTrue("SVDAG shader must declare uRayDir uniform", shaderSrc.contains("uniform vec3 uRayDir;"))
+        assertTrue("SVDAG shader must declare uCamRefY uniform", shaderSrc.contains("uniform float uCamRefY;"))
+        assertTrue("SVDAG shader must declare uZoom uniform", shaderSrc.contains("uniform float uZoom;"))
+        assertTrue("SVDAG shader must declare uRayDistance uniform", shaderSrc.contains("uniform float uRayDistance;"))
+        assertTrue("SVDAG shader must declare uViewportAspect uniform", shaderSrc.contains("uniform float uViewportAspect;"))
+
+        assertTrue(
+            "SVDAG shader rayOrigin must consume uCamRight, uCamUp, uZoom, uCamRefY, and uRayDistance",
+            shaderSrc.contains("vec3 target = vec3(uCamCenter.x, uCamRefY, uCamCenter.y);") &&
+                shaderSrc.contains("uCamRight * (ndc.x * uZoom) + uCamUp * (ndc.y * uZoom) - rayDir * uRayDistance")
+        )
+        assertFalse(
+            "SVDAG shader must not contain inverted cross(right, -rayDir)",
+            shaderSrc.contains("cross(right, -rayDir)")
+        )
+        assertFalse(
+            "SVDAG shader must not duplicate hardcoded camera basis calculation",
+            shaderSrc.contains("cross(-rayDir, right)")
+        )
+        assertFalse(
+            "SVDAG shader must not hardcode ray backtrack distance 24.0",
+            shaderSrc.contains("rayDir * 24.0")
+        )
+
+        val uniforms = SvdagGlRenderer.cameraUniforms()
+        assertEquals(com.example.engine.render.IsometricProjection.right, uniforms.right)
+        assertEquals(com.example.engine.render.IsometricProjection.up, uniforms.up)
+        assertEquals(com.example.engine.render.IsometricProjection.rayDir, uniforms.rayDir)
+        assertEquals(com.example.engine.render.IsometricProjection.CAMERA_REF_HEIGHT, uniforms.camRefY, 1e-6f)
+        assertEquals(com.example.engine.render.IsometricProjection.DEFAULT_ZOOM, uniforms.zoom, 1e-6f)
+        assertEquals(com.example.engine.render.IsometricProjection.RAY_BACKTRACK_DISTANCE, uniforms.rayDistance, 1e-6f)
+        assertEquals(-0.4682929f, uniforms.up.x, 1e-4f)
+        assertEquals(0.7492686f, uniforms.up.y, 1e-4f)
+        assertEquals(-0.4682929f, uniforms.up.z, 1e-4f)
     }
 }
